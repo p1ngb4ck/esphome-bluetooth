@@ -74,16 +74,16 @@ Components (folder on `main` - options):
 - [`esp32_ble`][c-esp32_ble] - [changes to upstream components][o-up]
 - [`esp32_ble_tracker`][c-esp32_ble_tracker] - [changes to upstream components][o-up]
 
-[c-a2dp_source]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/a2dp_source
-[c-ble_broadcast]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/ble_broadcast
-[c-ble_client]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/ble_client
-[c-ble_client_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/ble_client_hid
-[c-ble_nus]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/ble_nus
-[c-bt_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/bt_hid
-[c-bt_host]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/bt_host
-[c-bt_offload]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/bt_offload
-[c-esp32_ble]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/esp32_ble
-[c-esp32_ble_tracker]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/esphome/components/esp32_ble_tracker
+[c-a2dp_source]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/a2dp_source
+[c-ble_broadcast]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_broadcast
+[c-ble_client]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_client
+[c-ble_client_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_client_hid
+[c-ble_nus]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_nus
+[c-bt_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_hid
+[c-bt_host]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_host
+[c-bt_offload]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_offload
+[c-esp32_ble]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/esp32_ble
+[c-esp32_ble_tracker]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/esp32_ble_tracker
 
 Branches:
 - [main][b-main] (the whole topic)
@@ -134,7 +134,7 @@ All topics together: `github://p1ngb4ck/esphome@dev`.
 ESPHome `dev` plus the Bluetooth host and HID parts of the project: Classic GAP dispatch, pairing records and slots,
 Bluedroid data persistence, Classic and BLE HID, BLE advertisement data, Bluetooth audio (A2DP source), the Bluedroid
 start order, the C6 offload. One branch per change; `main` contains every branch. Base: ESPHome `dev` at
-`a5a75738ad`. The USB dongle (`usb_bluetooth`) is in
+`994a87176f`. The USB dongle (`usb_bluetooth`) is in
 [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers).
 
 `main` holds the rework into one host component, `bt_host` (scan, pairing, security, bonding for BLE and Classic),
@@ -267,7 +267,7 @@ use `github://p1ngb4ck/esphome@dev`.
 
 ## Branch structure
 
-Each `pr/` branch holds one part of this topic on top of upstream and says in its `BRANCH.md` what it is based on.
+Every branch holds only this topic's components in `components/` (for `external_components`); the ESPHome core and every other component come from the installed ESPHome or from the topic repos named above. Each `pr/` branch holds one part of this topic and says in its `BRANCH.md` what it is based on.
 `main` holds all of them.
 
 - `pr/a2dp-source`: `pr/bt-pairing-hid`, `pr/esp32-ble-tracker-pause-scan`
