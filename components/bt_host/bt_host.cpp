@@ -66,7 +66,111 @@ static const char *kind_str(const ScannedDevice &device) {
   return device.kind == DeviceKind::AUDIO ? "BT audio" : "BT HID";
 }
 
+static Host *s_active_host = nullptr;
+
+Host *active_host() { return s_active_host; }
+
+void set_active_host(Host *host) {
+  if (s_active_host == host)
+    return;
+  s_active_host = host;
+}
+
+static AudioHost *s_active_audio = nullptr;
+static CallbackManager<void()> s_audio_callbacks;
+static bool s_audio_paging = false;
+static bool s_audio_paging_set = false;
+static uint32_t s_audio_paging_interval = 0;
+static bool s_audio_paused = false;
+
+AudioHost *active_audio() { return s_active_audio; }
+
+CallbackManager<void()> &audio_callbacks() { return s_audio_callbacks; }
+
+void audio_changed() { s_audio_callbacks.call(); }
+
+void set_active_audio(AudioHost *audio) {
+  if (s_active_audio == audio)
+    return;
+  s_active_audio = audio;
+  if (audio != nullptr) {
+    if (s_audio_paging_set)
+      audio->audio_set_paging(s_audio_paging);
+    if (s_audio_paging_interval != 0)
+      audio->audio_set_paging_interval(s_audio_paging_interval);
+    if (s_audio_paused)
+      audio->audio_set_reconnect_paused(true);
+  }
+  s_audio_callbacks.call();
+}
+
+void set_audio_paging(bool paging) {
+  s_audio_paging = paging;
+  s_audio_paging_set = true;
+  if (s_active_audio != nullptr)
+    s_active_audio->audio_set_paging(paging);
+}
+
+void set_audio_paging_interval(uint32_t seconds) {
+  s_audio_paging_interval = seconds;
+  if (s_active_audio != nullptr)
+    s_active_audio->audio_set_paging_interval(seconds);
+}
+
+void set_audio_reconnect_paused(bool paused) {
+  s_audio_paused = paused;
+  if (s_active_audio != nullptr)
+    s_active_audio->audio_set_reconnect_paused(paused);
+}
+
+void BTHost::add_target(PairingTarget *target) {
+  this->targets_.push_back(target);
+}
+
+bool BTHost::host_active() const {
+#ifdef CONFIG_BT_BLUEDROID_ENABLED
+  return esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED;
+#else
+  return false;
+#endif
+}
+
+bool BTHost::is_audio_slot_(uint32_t slot) const {
+  for (const auto *target : this->targets_) {
+    if (target->pairs(Transport::CLASSIC, DeviceKind::AUDIO) && target->pairing_slot() == slot)
+      return true;
+  }
+  return false;
+}
+
+bool BTHost::host_record(size_t index, HostRecord &out) const {
+  if (index >= this->records_.size())
+    return false;
+  const PairingRecord &record = this->records_[index];
+  memcpy(out.address, record.address, sizeof(out.address));
+  out.transport = static_cast<Transport>(record.transport);
+#ifdef USE_BT_PAIRING_HID
+  out.kinds = record_kinds(record);
+#else
+  out.kinds = 0;
+#endif
+  out.audio = this->is_audio_slot_(record.slot);
+  out.audio_slot = out.audio;
+  out.name = record.name;
+  return true;
+}
+
+uint8_t BTHost::host_device_kinds() const {
+#ifdef USE_BT_PAIRING_HID
+  return this->get_device_kinds();
+#else
+  return 0;
+#endif
+}
+
 void BTHost::setup() {
+  if (active_host() == nullptr)
+    set_active_host(this);
   this->pref_ = global_preferences->make_preference(sizeof(Header) + PREFERENCE_RECORDS * sizeof(PairingRecord),
                                                     this->preference_key_);
 #ifdef USE_BT_PAIRING_STORAGE
@@ -114,6 +218,7 @@ void BTHost::loop() {
 #ifdef USE_BT_PAIRING_HID
         this->devices_changed_();
 #endif
+        this->records_changed_();
         break;
       case LoadResult::EMPTY:
         this->loaded_ = true;
@@ -206,6 +311,7 @@ bool BTHost::store(const PairingRecord &record) {
 #ifdef USE_BT_PAIRING_HID
   this->devices_changed_();
 #endif
+  this->records_changed_();
   return true;
 }
 
@@ -235,6 +341,7 @@ void BTHost::forget_index_(size_t index) {
 #ifdef USE_BT_PAIRING_HID
   this->devices_changed_();
 #endif
+  this->records_changed_();
 }
 
 void BTHost::delete_bond(const uint8_t *address, Transport transport) {
@@ -776,10 +883,18 @@ uint8_t BTHost::get_device_kinds() const {
   return kinds;
 }
 
+uint32_t BTHost::get_button_mask() const {
+  uint32_t mask = 0;
+  for (const auto *input : this->hid_slots_)
+    mask |= input->pad_buttons();
+  return mask;
+}
+
 void BTHost::add_hid_slot(hid::HIDInput *input, PairingTarget *target) {
   this->hid_slots_.push_back(input);
   this->hid_targets_.push_back(target);
   input->add_on_key_event_callback([this, target, input](uint16_t page, uint16_t usage, bool pressed) {
+    this->buttons_ = input->get_pointer_buttons();
     this->device_label_into_(target, this->event_device_);
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_DEBUG
     ESP_LOGV(TAG, "[%s] %s %s", this->event_device_.c_str(), hid::key_name(page, usage).c_str(),
@@ -804,7 +919,6 @@ void BTHost::add_hid_slot(hid::HIDInput *input, PairingTarget *target) {
     this->control_cb_.call(page, usage, value);
   });
 }
-#endif
 
 const hid::KeyboardLayout *BTHost::slot_layout_(const PairingTarget *target) const {
   if (this->device_layouts_.empty() || target->pairing_slot() == 0)
@@ -822,8 +936,13 @@ const hid::KeyboardLayout *BTHost::slot_layout_(const PairingTarget *target) con
 }
 
 uint8_t BTHost::record_kinds(const PairingRecord &record) {
-  const uint32_t value = record.device_class;
-  if (record.transport == static_cast<uint8_t>(Transport::LE)) {
+  return device_class_kinds(record.transport, record.device_class);
+}
+#endif
+
+#if defined(USE_BT_PAIRING_HID) || defined(USE_BT_OFFLOAD)
+uint8_t device_class_kinds(uint8_t transport, uint32_t value) {
+  if (transport == static_cast<uint8_t>(Transport::LE)) {
     if ((value >> 6) == 0x06)  // remote control category (0x0180)
       return hid::HID_DEVICE_REMOTE;
     switch (value) {
@@ -859,7 +978,9 @@ uint8_t BTHost::record_kinds(const PairingRecord &record) {
   }
   return kinds;
 }
+#endif
 
+#ifdef USE_BT_PAIRING_HID
 void BTHost::list_devices(std::vector<hid::InputDevice> &out) const {
   char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
   for (const auto &record : this->records_) {
@@ -927,6 +1048,7 @@ void BTHost::set_device_layout(const std::string &key, const hid::KeyboardLayout
     this->device_layouts_.push_back(entry);
   }
 }
+#endif
 
 bool BTHost::pair_address(const std::string &address) {
   uint8_t bda[6];
@@ -1099,6 +1221,7 @@ void BTHost::file_loaded_(LoadResult result) {
 #ifdef USE_BT_PAIRING_HID
     this->devices_changed_();
 #endif
+    this->records_changed_();
   } else {
     ESP_LOGV(TAG, "No paired devices stored");
   }

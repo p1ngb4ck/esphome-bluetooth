@@ -36,12 +36,20 @@ extern "C" {
 #ifdef USE_BT_PERSISTENCE
 #include "esphome/components/bt_host/persistence.h"
 #endif
+#ifdef CONFIG_BT_CONTROLLER_DISABLED
+#include "esphome/components/esp32_hosted/esp32_hosted.h"
+#endif
+#ifdef USE_USB_BLUETOOTH_HCI_SPLIT
+#include "esphome/components/bt_hci_split/hci_split.h"
+#endif
 #include <cstring>
 
 #ifdef USE_ARDUINO
 // Prevent Arduino from releasing BT memory at startup (esp32-hal-misc.c).
 // Without this, esp_bt_controller_init() fails with ESP_ERR_INVALID_STATE.
-extern "C" bool btInUse() { return true; }  // NOLINT(readability-identifier-naming)
+// Arduino 3.x checks btInUse(); Arduino 4 only checks bleInUse().
+extern "C" bool btInUse() { return true; }   // NOLINT(readability-identifier-naming)
+extern "C" bool bleInUse() { return true; }  // NOLINT(readability-identifier-naming)
 #endif
 
 #if !defined(CONFIG_BT_CONTROLLER_DISABLED) && \
@@ -58,6 +66,13 @@ uint8_t *r_lld_con_cntl_pkt_info_get();
 #endif
 
 namespace esphome::esp32_ble {
+
+static constexpr uint8_t WORK_NONE = 0;
+static constexpr uint8_t WORK_RUNNING = 1;
+static constexpr uint8_t WORK_OK = 2;
+static constexpr uint8_t WORK_FAILED = 3;
+static constexpr uint32_t WORK_TASK_STACK = 6144;
+static constexpr UBaseType_t WORK_TASK_PRIORITY = 1;
 
 ESPHOME_LOG_TAG(TAG, "esp32_ble");
 
@@ -160,6 +175,11 @@ static constexpr uint32_t DISMANTLE_WDT_TIMEOUT_MS = 10000;
 
 void ESP32BLE::setup() {
   global_ble = this;
+  if (!this->ble_events_.slots_allocated() || !this->ble_event_pool_.slots_allocated()) {
+    ESP_LOGE(TAG, "Event queue or pool slot allocation failed");
+    this->mark_failed();
+    return;
+  }
   // Preferences opens NVS in app_main(); a zero handle means it could not be opened, even after an erase
   if (!global_preferences->nvs_ready) {
     ESP_LOGE(TAG, "NVS unavailable");
@@ -176,6 +196,21 @@ void ESP32BLE::setup() {
     this->wifi_done_ = false;
     wifi::global_wifi_component->add_on_startup_done_callback([this]() {
       this->wifi_done_ = true;
+      this->start_if_allowed_();
+    });
+  }
+#endif
+#ifdef CONFIG_BT_CONTROLLER_DISABLED
+  if (esp32_hosted::global_esp32_hosted != nullptr) {
+    auto *hosted = esp32_hosted::global_esp32_hosted;
+    this->hosted_stock_ = false;
+    hosted->when_ready([this, hosted]() {
+      if (hosted->get_firmware() == esp32_hosted::CoprocessorFirmware::OFFLOAD) {
+        ESP_LOGI(TAG, "The coprocessor runs Bluetooth offload firmware %s: Bluedroid not started here",
+                 hosted->get_firmware_version());
+        return;
+      }
+      this->hosted_stock_ = true;
       this->start_if_allowed_();
     });
   }
@@ -201,12 +236,20 @@ void ESP32BLE::request_state_(bool enable) {
       this->state_ = BLE_COMPONENT_STATE_ENABLE;
     } else if (this->state_ == BLE_COMPONENT_STATE_DISABLE) {
       this->state_ = BLE_COMPONENT_STATE_ACTIVE;
+    } else if (this->state_ == BLE_COMPONENT_STATE_STARTING) {
+      this->stop_requested_ = false;
+    } else if (this->state_ == BLE_COMPONENT_STATE_STOPPING) {
+      this->restart_requested_ = true;
     }
   } else {
     if (this->state_ == BLE_COMPONENT_STATE_ACTIVE) {
       this->state_ = BLE_COMPONENT_STATE_DISABLE;
     } else if (this->state_ == BLE_COMPONENT_STATE_ENABLE) {
       this->state_ = BLE_COMPONENT_STATE_DISABLED;
+    } else if (this->state_ == BLE_COMPONENT_STATE_STARTING) {
+      this->stop_requested_ = true;
+    } else if (this->state_ == BLE_COMPONENT_STATE_STOPPING) {
+      this->restart_requested_ = false;
     }
   }
 #ifdef USE_ESP32_BLE_SWITCH
@@ -403,6 +446,12 @@ bool ESP32BLE::ble_setup_() {
     ESP_LOGE(TAG, "BT host stack setup failed; BLE disabled");
     return false;
   }
+#ifdef USE_USB_BLUETOOTH_HCI_SPLIT
+  if (bt_hci_split::attach() != ESP_OK) {
+    ESP_LOGE(TAG, "Bluedroid could not be attached to the controller split; BLE disabled");
+    return false;
+  }
+#endif
 #endif
 
   err = esp_bluedroid_init();
@@ -552,8 +601,8 @@ void ESP32BLE::loop() {
     return;
   }
 
-  BLEEvent *ble_event = this->ble_events_.pop();
-  if (ble_event == nullptr) {
+  PooledBLEEvent *pooled = this->ble_events_.pop();
+  if (pooled == nullptr) {
     this->advertising_loop_();
     return;
   }
@@ -561,6 +610,13 @@ void ESP32BLE::loop() {
   // Bound the pass so loop() returns; the rest waits for the next pass and a full queue counts drops
   uint8_t budget = MAX_EVENTS_PER_LOOP;
   do {
+#ifdef USE_ESP32_BLE_WORD_ONLY_EVENTS
+    // Handle a copy: the pooled event may be in 32-bit-only IRAM. The copy owns any heap data.
+    BLEEvent event_copy(*pooled);
+    BLEEvent *ble_event = &event_copy;
+#else
+    BLEEvent *ble_event = pooled;
+#endif
     switch (ble_event->type_) {
 #if defined(USE_ESP32_BLE_SERVER) && defined(ESPHOME_ESP32_BLE_GATTS_EVENT_HANDLER_COUNT)
       case BLEEvent::GATTS: {
@@ -652,8 +708,8 @@ void ESP32BLE::loop() {
         break;
     }
     // Return the event to the pool
-    this->ble_event_pool_.release(ble_event);
-  } while (--budget != 0 && (ble_event = this->ble_events_.pop()) != nullptr);
+    this->ble_event_pool_.release(pooled);
+  } while (--budget != 0 && (pooled = this->ble_events_.pop()) != nullptr);
   // Stopped by the budget: run the next pass now, not after loop_interval
   if (budget == 0)
     App.wake_loop_threadsafe();
@@ -676,29 +732,78 @@ void ESP32BLE::loop() {
   this->advertising_loop_();
 }
 
+bool ESP32BLE::start_work_(bool setup) {
+  this->work_setup_ = setup;
+  this->work_.store(WORK_RUNNING, std::memory_order_release);
+  if (xTaskCreate(work_task_, "ble_work", WORK_TASK_STACK, this, WORK_TASK_PRIORITY, nullptr) == pdPASS)
+    return true;
+  this->work_.store(WORK_NONE, std::memory_order_relaxed);
+  return false;
+}
+
+void ESP32BLE::work_task_(void *arg) {
+  auto *self = static_cast<ESP32BLE *>(arg);
+  const bool ok = self->work_setup_ ? self->ble_setup_() : self->ble_dismantle_();
+  self->work_.store(ok ? WORK_OK : WORK_FAILED, std::memory_order_release);
+  App.wake_loop_threadsafe();
+  vTaskDelete(nullptr);
+}
+
+void ESP32BLE::finish_work_() {
+  const uint8_t work = this->work_.load(std::memory_order_acquire);
+  if (work == WORK_RUNNING)
+    return;
+  this->work_.store(WORK_NONE, std::memory_order_relaxed);
+  const bool starting = this->state_ == BLE_COMPONENT_STATE_STARTING;
+  if (work != WORK_OK) {
+    ESP_LOGE(TAG, starting ? "Could not be set up" : "Could not be dismantled");
+    this->state_ = BLE_COMPONENT_STATE_OFF;
+    this->stop_requested_ = false;
+    this->restart_requested_ = false;
+    this->mark_failed();
+    return;
+  }
+  if (starting) {
+    this->state_ = BLE_COMPONENT_STATE_ACTIVE;
+#ifdef USE_ESP32_BLE_ADVERTISING
+    // Requests made before the stack was up (or before it was re-enabled) take effect now
+    this->advertising_refresh();
+#endif
+    if (this->stop_requested_) {
+      this->stop_requested_ = false;
+      this->state_ = BLE_COMPONENT_STATE_DISABLE;
+    }
+    return;
+  }
+  this->drain_ble_events_();
+#ifdef USE_ESP32_BLE_ADVERTISING
+  this->advertising_cancel_start_();
+#endif
+  // A status callback may have asked for BLE back, or restart() did; the stack is down now, so
+  // that request becomes a bring-up.
+  this->state_ = this->restart_requested_ ? BLE_COMPONENT_STATE_ENABLE : BLE_COMPONENT_STATE_DISABLED;
+  this->restart_requested_ = false;
+}
+
 void ESP32BLE::loop_handle_state_transition_not_active_() {
   // Caller ensures state_ != ACTIVE
-  if (this->state_ == BLE_COMPONENT_STATE_DISABLE) {
+  if (this->state_ == BLE_COMPONENT_STATE_STARTING || this->state_ == BLE_COMPONENT_STATE_STOPPING) {
+    this->finish_work_();
+  } else if (this->state_ == BLE_COMPONENT_STATE_DISABLE) {
     ESP_LOGD(TAG, "Disabling");
 
 #ifdef ESPHOME_ESP32_BLE_BLE_STATUS_EVENT_HANDLER_COUNT
     this->ble_status_event_callbacks_.call();
 #endif
 
-    if (!ble_dismantle_()) {
-      ESP_LOGE(TAG, "Could not be dismantled");
+    if (this->state_ == BLE_COMPONENT_STATE_ACTIVE)
+      this->restart_requested_ = true;
+    this->state_ = BLE_COMPONENT_STATE_STOPPING;
+    if (!this->start_work_(false)) {
+      ESP_LOGE(TAG, "Could not be dismantled: no task");
+      this->state_ = BLE_COMPONENT_STATE_OFF;
       this->mark_failed();
-      return;
     }
-    this->drain_ble_events_();
-#ifdef USE_ESP32_BLE_ADVERTISING
-    this->advertising_cancel_start_();
-#endif
-    // A status callback may have asked for BLE back, or restart() did; the stack is down now, so
-    // that request becomes a bring-up.
-    this->state_ = this->state_ == BLE_COMPONENT_STATE_ACTIVE || this->restart_requested_ ? BLE_COMPONENT_STATE_ENABLE
-                                                                                          : BLE_COMPONENT_STATE_DISABLED;
-    this->restart_requested_ = false;
   } else if (this->state_ == BLE_COMPONENT_STATE_ENABLE) {
 #ifdef USE_BT_PERSISTENCE
     // Bluedroid reads its pairing data once, when it starts.
@@ -706,19 +811,13 @@ void ESP32BLE::loop_handle_state_transition_not_active_() {
       return;
 #endif
     ESP_LOGD(TAG, "Enabling");
-    this->state_ = BLE_COMPONENT_STATE_OFF;
-
-    if (!ble_setup_()) {
-      ESP_LOGE(TAG, "Could not be set up");
+    this->stop_requested_ = false;
+    this->state_ = BLE_COMPONENT_STATE_STARTING;
+    if (!this->start_work_(true)) {
+      ESP_LOGE(TAG, "Could not be set up: no task");
+      this->state_ = BLE_COMPONENT_STATE_OFF;
       this->mark_failed();
-      return;
     }
-
-    this->state_ = BLE_COMPONENT_STATE_ACTIVE;
-#ifdef USE_ESP32_BLE_ADVERTISING
-    // Requests made before the stack was up (or before it was re-enabled) take effect now
-    this->advertising_refresh();
-#endif
   }
 }
 
@@ -739,11 +838,32 @@ void load_ble_event(BLEEvent *event, esp_gatts_cb_event_t e, esp_gatt_if_t i, es
 }
 #endif
 
+#ifdef USE_ESP32_BLE_WORD_ONLY_EVENTS
+// A pooled event in 32-bit-only IRAM: built in ordinary RAM and copied in whole words
+void load_ble_event(BLEEventWords *event, esp_gap_ble_cb_event_t e, esp_ble_gap_cb_param_t *p) {
+  BLEEvent::pool_gap_event(*event, e, p);
+}
+
+#ifdef USE_ESP32_BLE_CLIENT
+void load_ble_event(BLEEventWords *event, esp_gattc_cb_event_t e, esp_gatt_if_t i, esp_ble_gattc_cb_param_t *p) {
+  BLEEvent built(e, i, p);
+  built.move_to(*event);
+}
+#endif
+
+#ifdef USE_ESP32_BLE_SERVER
+void load_ble_event(BLEEventWords *event, esp_gatts_cb_event_t e, esp_gatt_if_t i, esp_ble_gatts_cb_param_t *p) {
+  BLEEvent built(e, i, p);
+  built.move_to(*event);
+}
+#endif
+#endif  // USE_ESP32_BLE_WORD_ONLY_EVENTS
+
 void ESP32BLE::count_dropped_event() { global_ble->ble_events_.increment_dropped_count(); }
 
 template<typename... Args> void enqueue_ble_event(Args... args) {
   // Allocate an event from the pool
-  BLEEvent *event = global_ble->ble_event_pool_.allocate();
+  PooledBLEEvent *event = global_ble->ble_event_pool_.allocate();
   if (event == nullptr) {
     // No events available - queue is full or we're out of memory
     ESP32BLE::count_dropped_event();
@@ -813,26 +933,31 @@ void ESP32BLE::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_pa
     case ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT: {
       // A peer can keep asking for parameters it then rejects: warn once per peer, repeats are
       // verbose until an update succeeds or it disconnects.
-      if (param->update_conn_params.status != ESP_BT_STATUS_SUCCESS) {
+      const auto &update = param->update_conn_params;
+      if (update.status != ESP_BT_STATUS_SUCCESS) {
         char mac_s[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
-        format_mac_addr_upper(param->update_conn_params.bda, mac_s);
-        if (global_ble->conn_param_failed_slot_(param->update_conn_params.bda) != nullptr) {
-          ESP_LOGV(TAG, "[%s] Conn param update failed again, status=%d", mac_s, param->update_conn_params.status);
+        format_mac_addr_upper(update.bda, mac_s);
+        if (global_ble->conn_param_failed_slot_(update.bda) != nullptr) {
+          ESP_LOGV(TAG, "[%s] Conn param update failed again, status=%d", mac_s, update.status);
         } else {
-          ESP_LOGW(TAG, "[%s] Conn param update failed, status=%d", mac_s, param->update_conn_params.status);
+          // The requested range is 0 when the peer asked through the link layer instead of L2CAP
+          ESP_LOGW(TAG,
+                   "[%s] Conn param update failed, status=%d, requested interval=%u-%u, current interval=%u "
+                   "latency=%u timeout=%u (x1.25ms, x10ms)",
+                   mac_s, update.status, update.min_int, update.max_int, update.conn_int, update.latency,
+                   update.timeout);
           static constexpr esp_bd_addr_t FREE{};
           uint8_t *slot = global_ble->conn_param_failed_slot_(FREE);
           if (slot != nullptr)
-            memcpy(slot, param->update_conn_params.bda, sizeof(esp_bd_addr_t));
+            memcpy(slot, update.bda, sizeof(esp_bd_addr_t));
         }
       } else {
-        global_ble->forget_conn_param_failure_(param->update_conn_params.bda);
+        global_ble->forget_conn_param_failure_(update.bda);
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
         char mac_s[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
-        format_mac_addr_upper(param->update_conn_params.bda, mac_s);
+        format_mac_addr_upper(update.bda, mac_s);
         ESP_LOGV(TAG, "[%s] Conn params updated: interval=%u (x1.25ms) latency=%u timeout=%u (x10ms)", mac_s,
-                 param->update_conn_params.conn_int, param->update_conn_params.latency,
-                 param->update_conn_params.timeout);
+                 update.conn_int, update.latency, update.timeout);
 #endif
       }
       return;
@@ -990,6 +1115,21 @@ void ESP32BLE::dump_config() {
 }
 
 ESP32BLE *global_ble = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+// ESP32 ABI sizes of the event layout; here rather than in ble_event.h, which the host tests compile against
+// 64-bit doubles of the IDF types
+static_assert(sizeof(esp_ble_gattc_cb_param_t) == GATTC_PARAM_SIZE, "GATTC param size unexpected");
+static_assert(sizeof(esp_ble_gatts_cb_param_t) == GATTS_PARAM_SIZE, "GATTS param size unexpected");
+// The gap member in the union should be 80 bytes (including the gap_event enum)
+static_assert(sizeof(decltype(((BLEEvent *) nullptr)->event_.gap)) <= 80, "gap_event struct has grown beyond 80 bytes");
+// GATTC and GATTS fit in GAP, so the union size is set by GAP (the most common event type)
+static_assert(sizeof(decltype(((BLEEvent *) nullptr)->event_.gattc)) <=
+                  sizeof(decltype(((BLEEvent *) nullptr)->event_.gap)),
+              "gattc_event struct exceeds gap_event size - union size would increase");
+static_assert(sizeof(decltype(((BLEEvent *) nullptr)->event_.gatts)) <=
+                  sizeof(decltype(((BLEEvent *) nullptr)->event_.gap)),
+              "gatts_event struct exceeds gap_event size - union size would increase");
+static_assert(sizeof(BLEEvent) == 84, "a BLEEvent is 21 words; update BLE_EVENT_SIZE in esp32_ble/__init__.py");
 
 }  // namespace esphome::esp32_ble
 

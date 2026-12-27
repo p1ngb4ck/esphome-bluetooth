@@ -1,18 +1,21 @@
 #include "gap_classic.h"
 
 #ifdef USE_ESP32
+#include <sdkconfig.h>
+#endif
+
+#if defined(USE_ESP32) && defined(CONFIG_BT_BLUEDROID_ENABLED)
 
 #include "esphome/core/log.h"
 
 #include <esp_bt_main.h>
-#include <sdkconfig.h>
 #ifdef CONFIG_BT_BLE_ENABLED
 #include <esp_gap_ble_api.h>
 #endif
 
 #include <atomic>
 #ifdef USE_USB_BLUETOOTH_HCI_SPLIT
-#include "esphome/components/usb_bluetooth/hci_split.h"
+#include "esphome/components/bt_hci_split/hci_split.h"
 #endif
 
 #include <vector>
@@ -28,7 +31,6 @@ struct Handler {
   void *arg;
 };
 
-// Complete before Bluedroid comes up, read by the BTC task without a lock.
 std::vector<Handler> &handlers() {
   static std::vector<Handler> list;
   return list;
@@ -48,18 +50,26 @@ std::atomic<uint8_t> discovery_users{0};
 bool scan_connectable[SCAN_OWNERS]{};
 bool scan_discoverable[SCAN_OWNERS]{};
 
-void dispatch(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
-  if (event == ESP_BT_GAP_DISC_STATE_CHANGED_EVT && param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STOPPED)
-    discovery_users.store(0);
+bool dispatch_handlers(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
   bool answered = false;
   for (const auto &h : handlers())
     answered = h.handler(event, param, h.arg) || answered;
-  if (answered || !is_pairing_request(event))
-    return;
-  for (const auto &h : fallbacks()) {
-    if (h.handler(event, param, h.arg))
-      return;
+  if (!answered && is_pairing_request(event)) {
+    for (const auto &h : fallbacks()) {
+      if (h.handler(event, param, h.arg)) {
+        answered = true;
+        break;
+      }
+    }
   }
+  return answered;
+}
+
+void dispatch(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
+  if (event == ESP_BT_GAP_DISC_STATE_CHANGED_EVT && param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STOPPED)
+    discovery_users.store(0);
+  if (dispatch_handlers(event, param) || !is_pairing_request(event))
+    return;
   switch (event) {
     case ESP_BT_GAP_PIN_REQ_EVT: {
       esp_bt_pin_code_t code{};
@@ -87,7 +97,7 @@ bool is_active() {
   bool up = esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED;
 #ifdef USE_USB_BLUETOOTH_HCI_SPLIT
   // Bluedroid also runs on the co-processor alone (LE), until the dongle is there.
-  up = up && usb_bluetooth::hci_split::br_up();
+  up = up && bt_hci_split::br_up();
 #endif
   return up;
 }

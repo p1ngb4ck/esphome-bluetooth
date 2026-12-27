@@ -16,13 +16,14 @@ HID input and the speaker to the C6.
 Chips: ESP32, ESP32-S3
 
 Needs: [esphome-esp32-platform](https://github.com/p1ngb4ck/esphome-esp32-platform),
-[esphome-hid](https://github.com/p1ngb4ck/esphome-hid), [esphome-network](https://github.com/p1ngb4ck/esphome-network),
-[esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface)
+[esphome-hid](https://github.com/p1ngb4ck/esphome-hid),
+[esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface); with Wi-Fi
+[esphome-network](https://github.com/p1ngb4ck/esphome-network). The whole list: [Catalog](#catalog).
 
 ```yaml
 external_components:
   - source: github://p1ngb4ck/esphome-bluetooth@main
-    components: [a2dp_source, ble_broadcast, ble_client, ble_client_hid, ble_nus, bt_hid, bt_host, bt_offload,
+    components: [a2dp_source, ble_broadcast, ble_client, ble_client_hid, bt_hci_split, bt_hid, bt_host, bt_offload,
                  esp32_ble, esp32_ble_tracker]
   - {source: github://p1ngb4ck/esphome-esp32-platform@main, components: [esp32]}
   - {source: github://p1ngb4ck/esphome-hid@main, components: [hid]}
@@ -34,7 +35,7 @@ esp32_ble_tracker:
 bt_host: {pairing: {max_devices: 4}}
 ```
 
-Dongles, `bt_offload`: esphome-usb-drivers, esphome-usb-host; `ble_nus`: esphome-uart-tcp; P4: BLE via the C6.
+Dongles: esphome-usb-drivers, esphome-usb-host; `bt_offload`: esphome-network, esphome-audio; P4: BLE via the C6.
 
 ## Main options
 | Option | What it does | Default |
@@ -49,12 +50,13 @@ Dongles, `bt_offload`: esphome-usb-drivers, esphome-usb-host; `ble_nus`: esphome
 | `a2dp_source` [`target_name`][o-a2dp] | pair with this name; empty = strongest device | `""` |
 | `a2dp_source` [`reconnect`][o-a2dp] | `listen` or `paging` | `listen` |
 | `a2dp_source` [`idle_timeout`][o-a2dp] | suspend the stream without audio | `1s` |
+| `bt_host` [`ble_controller` / `classic_controller`][o-host] | the radio each role must have | `auto` |
+| `bt_offload` [`max_hid_devices`][o-off] | HID devices on the C6, 1-8 | `4` |
 
-CONFIGURATION.md still documents the pairing and persistence options under `bt_pairing` / `bt_persistence`; with
-`bt_host` they are its `pairing:` / `persistence:` blocks.
-
-[o-pair]: CONFIGURATION.md#bt_pairing
-[o-pers]: CONFIGURATION.md#bt_persistence
+[o-host]: CONFIGURATION.md#bt_host
+[o-pair]: CONFIGURATION.md#pairing
+[o-pers]: CONFIGURATION.md#persistence
+[o-off]: CONFIGURATION.md#bt_offload
 [o-hid]: CONFIGURATION.md#bt_hid
 [o-bhid]: CONFIGURATION.md#ble_client_hid
 [o-bc]: CONFIGURATION.md#ble_broadcast
@@ -62,23 +64,29 @@ CONFIGURATION.md still documents the pairing and persistence options under `bt_p
 [o-up]: CONFIGURATION.md#changes-to-upstream-components
 
 ## Catalog
-Components (folder on `main` - options):
-- [`a2dp_source`][c-a2dp_source] - [a2dp_source][o-a2dp]
-- [`ble_broadcast`][c-ble_broadcast] - [ble_broadcast][o-bc]
-- [`ble_client`][c-ble_client] - [changes to upstream components][o-up]
-- [`ble_client_hid`][c-ble_client_hid] - [ble_client_hid][o-bhid]
-- [`ble_nus`][c-ble_nus] - [changes to upstream components][o-up]
-- [`bt_hid`][c-bt_hid] - [bt_hid][o-hid]
-- [`bt_host`][c-bt_host] - [pairing][o-pair], [persistence][o-pers]
-- [`bt_offload`][c-bt_offload] - [changes to upstream components][o-up]
-- [`esp32_ble`][c-esp32_ble] - [changes to upstream components][o-up]
-- [`esp32_ble_tracker`][c-esp32_ble_tracker] - [changes to upstream components][o-up]
+Components (folder on `main` - what it does - options):
+- [`a2dp_source`][c-a2dp_source] - plays a speaker's audio on a Bluetooth speaker - [a2dp_source][o-a2dp]
+- [`ble_broadcast`][c-ble_broadcast] - advertisement data of paired buttons and tags - [ble_broadcast][o-bc]
+- [`ble_client`][c-ble_client] - ESPHome's BLE client, also as a slot without a fixed address -
+  [changes to upstream components][o-up]
+- [`ble_client_hid`][c-ble_client_hid] - BLE HID devices as HID inputs - [ble_client_hid][o-bhid]
+- [`bt_hci_split`][c-bt_hci_split] - one Bluedroid on two controllers: BLE on the C6, Classic on the USB dongle; loaded
+  by `usb_bluetooth`, no options
+- [`bt_hid`][c-bt_hid] - Bluetooth Classic HID devices as HID inputs - [bt_hid][o-hid]
+- [`bt_host`][c-bt_host] - pairing database, slots and bond storage for all drivers - [bt_host][o-host],
+  [pairing][o-pair], [persistence][o-pers]
+- [`bt_offload`][c-bt_offload] - Bluetooth HID input and speaker on the ESP32-C6 - [bt_offload][o-off]
+- [`esp32_ble`][c-esp32_ble] - ESPHome's BLE stack with an ordered start - [changes to upstream components][o-up]
+- [`esp32_ble_tracker`][c-esp32_ble_tracker] - ESPHome's BLE scanner, can pause -
+  [changes to upstream components][o-up]
+
+`ble_nus` is no longer here: ESPHome's own is used unchanged.
 
 [c-a2dp_source]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/a2dp_source
 [c-ble_broadcast]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_broadcast
 [c-ble_client]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_client
 [c-ble_client_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_client_hid
-[c-ble_nus]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/ble_nus
+[c-bt_hci_split]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_hci_split
 [c-bt_hid]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_hid
 [c-bt_host]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_host
 [c-bt_offload]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/main/components/bt_offload
@@ -114,18 +122,27 @@ Branches:
 [b-11]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/pr/esp32-ble-tracker-classic-scan-window
 [b-12]: https://github.com/p1ngb4ck/esphome-bluetooth/tree/pr/esp32-ble-tracker-pause-scan
 
-Needed topic repos:
+Needs, always:
 - [esphome-esp32-platform](https://github.com/p1ngb4ck/esphome-esp32-platform): `esp32` (`nvs_ready`).
 - [esphome-hid](https://github.com/p1ngb4ck/esphome-hid): `hid` (HID input of the drivers and slots).
-- [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface): `storage` (pairing file,
-  persistence backend).
-- [esphome-network](https://github.com/p1ngb4ck/esphome-network): `wifi` (Bluedroid starts after WiFi's start-up),
-  `esp32_hosted` (P4 with C6).
-- For dongles and `bt_offload`: [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers)
-  (`usb_bluetooth`), [esphome-usb-host](https://github.com/p1ngb4ck/esphome-usb-host) (`usb_host`).
-- For `ble_nus`: [esphome-uart-tcp](https://github.com/p1ngb4ck/esphome-uart-tcp) (`uart`).
+- [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface): `storage` (imported by
+  `bt_host`; pairing file, persistence backend).
 
-All topics together: `github://p1ngb4ck/esphome@dev`.
+Needs, only with:
+- `wifi:` in the config: [esphome-network](https://github.com/p1ngb4ck/esphome-network) (`wifi`: Bluedroid starts after
+  Wi-Fi's start-up).
+- an ESP32-P4 with an ESP32-C6, and `bt_offload`: [esphome-network](https://github.com/p1ngb4ck/esphome-network)
+  (`esp32_hosted`).
+- the `speaker` platform of `bt_offload`: [esphome-audio](https://github.com/p1ngb4ck/esphome-audio) (`ring_buffer`).
+- the `select` platform of `bt_host`: [esphome-pool](https://github.com/p1ngb4ck/esphome-pool) (`select`).
+- a USB dongle: [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers) (`usb_bluetooth`),
+  [esphome-usb-host](https://github.com/p1ngb4ck/esphome-usb-host) (`usb_host`).
+
+The package system's part of these components is in
+[esphome-package-manager](https://github.com/p1ngb4ck/esphome-package-manager) (`patches/`).
+
+All topics together: install [p1ngb4ck/esphome](https://github.com/p1ngb4ck/esphome) `dev` as the ESPHome:
+`pip install https://github.com/p1ngb4ck/esphome/archive/dev.zip`.
 
 ---
 
@@ -134,7 +151,7 @@ All topics together: `github://p1ngb4ck/esphome@dev`.
 ESPHome `dev` plus the Bluetooth host and HID parts of the project: Classic GAP dispatch, pairing records and slots,
 Bluedroid data persistence, Classic and BLE HID, BLE advertisement data, Bluetooth audio (A2DP source), the Bluedroid
 start order, the C6 offload. One branch per change; `main` contains every branch. Base: ESPHome `dev` at
-`994a87176f`. The USB dongle (`usb_bluetooth`) is in
+`d09d54a773`. The USB dongle (`usb_bluetooth`) is in
 [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers).
 
 `main` holds the rework into one host component, `bt_host` (scan, pairing, security, bonding for BLE and Classic),
@@ -176,10 +193,9 @@ Per branch: change; chips; needs.
 - `pr/ble-nus`: `ble_nus` with the UART debug callback's prefix argument; chips as `ble_nus`; needs
   `pr/uart-debugger-prefix-settings`.
 
-Chips as the code declares today: `ble_client_hid` and `ble_broadcast` on every chip with BLE (the P4 through the
-C6); `bt_hid` (Classic HID) needs a `usb_bluetooth` dongle with `bluedroid: true` on every chip, the ESP32 and
-ESP32-S31 included, although both have Classic on chip [seen bt_hid/__init__.py:106, bt_pairing/__init__.py:313].
-That is one of the points of the planned rework.
+Chips on `main`: `ble_client_hid` and `ble_broadcast` on every chip with BLE (the P4 through the C6); `bt_hid`
+(Classic HID) on the chip's own Classic (ESP32, ESP32-S31), on every other chip with a `usb_bluetooth` dongle with
+`bluedroid: true`.
 
 `pr/storage` and `pr/esp32-exfat-fat-volumes` are in
 [esphome-storage-interface](https://github.com/p1ngb4ck/esphome-storage-interface), `pr/hid` in
@@ -200,8 +216,8 @@ On `main` (with `bt_host`; the other components from their owner repos):
 ```yaml
 external_components:
   - source: github://p1ngb4ck/esphome-bluetooth@main
-    components: [esp32_ble, esp32_ble_tracker, ble_client, ble_client_hid, ble_broadcast, bt_hid, bt_host,
-                 a2dp_source]
+    components: [esp32_ble, esp32_ble_tracker, ble_client, ble_client_hid, ble_broadcast, bt_hci_split, bt_hid,
+                 bt_host, a2dp_source]
   - {source: github://p1ngb4ck/esphome-esp32-platform@main, components: [esp32]}
   - {source: github://p1ngb4ck/esphome-hid@main, components: [hid]}
   - {source: github://p1ngb4ck/esphome-storage-interface@main, components: [storage]}
@@ -261,9 +277,19 @@ Actions `bt_pairing.*` are `bt_host.*`, `bt_persistence.set_path` is `bt_host.pe
 platform `bt_pairing` is `bt_host`, `bt_pairing_id` is `bt_host_id`; `external_components` lists `bt_host` instead of
 `bt_classic`, `bt_pairing`, `bt_persistence`.
 
-From the Waveshare ESP32-P4 Pi board's config (BLE on the C6, Classic on a USB dongle). `external_components`
-replaces components only; the ESPHome core of the build host stays as installed. With the other topics together
-use `github://p1ngb4ck/esphome@dev`.
+The example is for an ESP32-P4 with BLE on the C6 and Classic on a USB dongle. `external_components` replaces components
+only; the ESPHome core of the build host stays as installed.
+
+## License
+
+- ESPHome's own files, also where this repository changes them: the [ESPHome License](LICENSE) (MIT for the Python
+  code and everything else, GPLv3 for the C++ runtime files).
+- New files written for this repository (new components, their code, tests and documentation): MIT,
+  [LICENSE-MIT](LICENSE-MIT).
+- Third-party code keeps its own licence:
+  - `a2dp_source/`: the `BluetoothA2DP*` and `A2DPVolumeControl` files are Phil Schatzmann's
+    [ESP32-A2DP](https://github.com/pschatzmann/ESP32-A2DP), changed for ESPHome, Apache-2.0
+    (`LICENSE.ESP32-A2DP`).
 
 ## Branch structure
 
