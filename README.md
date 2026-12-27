@@ -134,7 +134,7 @@ All topics together: `github://p1ngb4ck/esphome@dev`.
 ESPHome `dev` plus the Bluetooth host and HID parts of the project: Classic GAP dispatch, pairing records and slots,
 Bluedroid data persistence, Classic and BLE HID, BLE advertisement data, Bluetooth audio (A2DP source), the Bluedroid
 start order, the C6 offload. One branch per change; `main` contains every branch. Base: ESPHome `dev` at
-`994a87176f`. The USB dongle (`usb_bluetooth`) is in
+`d09d54a773`. The USB dongle (`usb_bluetooth`) is in
 [esphome-usb-drivers](https://github.com/p1ngb4ck/esphome-usb-drivers).
 
 `main` holds the rework into one host component, `bt_host` (scan, pairing, security, bonding for BLE and Classic),
