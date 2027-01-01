@@ -7,7 +7,6 @@ from typing import NamedTuple
 
 from esphome.components.esp32 import (
     add_idf_component,
-    get_esp32_variant,
     idf_version,
 )
 import esphome.config_validation as cv
@@ -116,7 +115,8 @@ def _apply_store(dest: Path, idf_ver: str) -> None:
 
 
 def _sync() -> str:
-    from esphome.espidf.framework import _get_framework_path, check_esp_idf_install
+    from esphome.espidf.framework import _get_framework_path
+    from esphome.espidf.toolchain import _get_esphome_esp_idf_paths
 
     store = _store_wanted()
     idf_ver = str(idf_version())
@@ -133,7 +133,7 @@ def _sync() -> str:
 
     src = _get_framework_path(idf_ver) / "components" / "bt"
     if not src.is_dir():
-        check_esp_idf_install(idf_ver, targets=[get_esp32_variant()])
+        _get_esphome_esp_idf_paths(idf_ver)
     if not src.is_dir():
         raise cv.Invalid(
             f"esp32_ble: cannot locate the ESP-IDF bt component (looked in {src})"
